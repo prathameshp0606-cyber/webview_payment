@@ -1,0 +1,6 @@
+- [x] Fix Gradle and AGP versions in `android/` directory
+    - [x] Update `settings.gradle.kts` with stable AGP and Kotlin versions
+    - [x] Update `gradle-wrapper.properties` with stable Gradle version
+    - [x] Adjust `android/build.gradle.kts` to use default build directories
+- [x] Fix code warnings in `lib/main.dart`
+- [/] Verify build and analysis (Analysis passed, Build pending local run due to download timeout)
