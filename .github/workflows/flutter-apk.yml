@@ -2,11 +2,9 @@ name: Flutter Android APK Build
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -18,140 +16,127 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Step 1: Checkout repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # Step 2: Setup Java
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # Step 3: Setup Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # Step 4: Check environment
-      - name: Check Flutter Environment
+      - name: Show Tool Versions
         run: |
           flutter --version
           flutter doctor -v
           java -version
 
-      # Step 5: Upgrade Android Gradle Plugin
-      - name: Update Android Gradle Plugin
+      # Temporary CI alignment. Commit equivalent project changes permanently later.
+      - name: Update Android Gradle Plugin and Gradle Wrapper
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          files = [
-              Path("android/settings.gradle.kts"),
-              Path("android/settings.gradle")
-          ]
-
-          updated = False
-
-          for file in files:
-              if not file.exists():
+          candidates = [Path('android/settings.gradle.kts'), Path('android/settings.gradle')]
+          changed = False
+          for path in candidates:
+              if not path.exists():
                   continue
-
-              content = file.read_text()
-
+              text = path.read_text()
               patterns = [
                   r'(id\(["\']com\.android\.application["\']\)\s+version\s+["\'])[^"\']+',
-                  r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+'
+                  r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+',
               ]
-
               for pattern in patterns:
-                  content, count = re.subn(
-                      pattern,
-                      lambda m: m.group(1) + "9.1.1",
-                      content
-                  )
-                  updated = updated or count > 0
+                  text, count = re.subn(pattern, lambda m: m.group(1) + '9.1.1', text)
+                  changed |= count > 0
+              if changed:
+                  path.write_text(text)
+          if not changed:
+              raise SystemExit('Could not locate com.android.application plugin version')
 
-              file.write_text(content)
-
-          if not updated:
-              raise SystemExit("Android Gradle Plugin declaration not found")
-
-          print("Android Gradle Plugin updated to 9.1.1")
+          wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties')
+          text = wrapper.read_text()
+          text, count = re.subn(r'gradle-[0-9.]+-(all|bin)\.zip',
+                                lambda m: 'gradle-9.5.0-' + m.group(1) + '.zip', text)
+          if not count:
+              raise SystemExit('Could not locate Gradle wrapper distribution URL')
+          wrapper.write_text(text)
+          print('AGP set to 9.1.1; Gradle wrapper set to 9.5.0')
           PY
 
-      # Step 6: Upgrade Gradle Wrapper
-      - name: Update Gradle Wrapper
-        shell: bash
-        run: |
-          sed -i \
-            -E 's#gradle-[0-9.]+-(all|bin)\.zip#gradle-9.5.0-\1.zip#g' \
-            android/gradle/wrapper/gradle-wrapper.properties
-
-      # Step 7: Verify Gradle configuration
-      - name: Verify Gradle Configuration
-        run: |
-          cat android/gradle/wrapper/gradle-wrapper.properties
-
-          if [ -f android/settings.gradle.kts ]; then
-            cat android/settings.gradle.kts
-          elif [ -f android/settings.gradle ]; then
-            cat android/settings.gradle
-          fi
-
-      # Step 8: Clean Flutter project
       - name: Flutter Clean
         run: flutter clean
 
-      # Step 9: Install dependencies
       - name: Install Dependencies
         run: flutter pub get
 
-      # Step 10: Fix InAppWebView ProGuard compatibility
-      - name: Fix InAppWebView ProGuard
+      - name: Patch InAppWebView ProGuard Configuration
         shell: bash
         run: |
           set -euo pipefail
-
-          PLUGIN_DIR="$HOME/.pub-cache/hosted/pub.dev"
-
-          echo "Searching for flutter_inappwebview_android..."
-
-          mapfile -t FILES < <(
-            find "$PLUGIN_DIR" \
-              -path "*/flutter_inappwebview_android-*/android/build.gradle" \
-              -type f
-          )
-
-          if [ "${#FILES[@]}" -eq 0 ]; then
-            echo "No InAppWebView Android Gradle file found"
+          plugin_dir="$HOME/.pub-cache/hosted/pub.dev"
+          mapfile -t files < <(find "$plugin_dir" -path '*/flutter_inappwebview_android-*/android/build.gradle' -type f)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo 'No flutter_inappwebview_android Gradle file found'
             exit 1
           fi
-
-          for file in "${FILES[@]}"; do
-            echo "Checking: $file"
-
-            if grep -q "proguard-android.txt" "$file"; then
-              sed -i \
-                's/proguard-android\.txt/proguard-android-optimize.txt/g' \
-                "$file"
-
-              echo "ProGuard configuration patched"
-            else
-              echo "No legacy ProGuard configuration found"
-            fi
+          for file in "${files[@]}"; do
+            echo "Checking $file"
+            sed -i 's/proguard-android\.txt/proguard-android-optimize.txt/g' "$file"
           done
 
-      # Step 11: Build Android APK
+      # Allow diagnostics to run if Flutter cannot locate Gradle's APK output.
       - name: Build Debug APK
+        id: build_apk
+        shell: bash
+        continue-on-error: true
         run: flutter build apk --debug
 
-      # Step 12: Upload APK
+      - name: Locate APK Outputs
+        if: always()
+        shell: bash
+        run: |
+          echo 'APK files in workspace:'
+          find . -type f -name '*.apk' -print || true
+          echo 'Common output directories:'
+          for dir in build/app/outputs/flutter-apk build/app/outputs/apk/debug android/app/build/outputs/apk/debug; do
+            if [ -d "$dir" ]; then ls -lah "$dir"; fi
+          done
+
+      - name: Recover and Verify Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='build/app/outputs/flutter-apk/app-debug.apk'
+          if [ ! -s "$target" ]; then
+            source_apk=''
+            for dir in build/app/outputs/apk/debug android/app/build/outputs/apk/debug; do
+              if [ -d "$dir" ]; then
+                source_apk=$(find "$dir" -maxdepth 1 -type f -name '*debug*.apk' -print -quit)
+                if [ -n "$source_apk" ]; then break; fi
+              fi
+            done
+            if [ -z "$source_apk" ]; then
+              echo 'No debug APK found. Inspect the Build Debug APK log and Gradle output directories.'
+              exit 1
+            fi
+            mkdir -p "$(dirname "$target")"
+            cp "$source_apk" "$target"
+            echo "Recovered APK from $source_apk"
+          fi
+          test -s "$target"
+          unzip -tq "$target" > /dev/null
+          ls -lh "$target"
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
