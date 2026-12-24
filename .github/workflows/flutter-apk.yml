@@ -16,8 +16,8 @@ permissions:
 
 jobs:
   build:
-    name: Build Flutter Android APK
-    runs-on: ubuntu-latest
+     name: Build Debug APK
+     run: flutter build apk --debug --android-skip-build-dependency-validation
 
     steps:
 
