@@ -4,11 +4,9 @@ on:
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
-
   workflow_dispatch:
 
 permissions:
@@ -47,6 +45,7 @@ jobs:
 
       # Step 5: Upgrade Android Gradle Plugin
       - name: Update Android Gradle Plugin
+        shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -57,35 +56,45 @@ jobs:
               Path("android/settings.gradle")
           ]
 
+          updated = False
+
           for file in files:
-              if file.exists():
-                  content = file.read_text()
+              if not file.exists():
+                  continue
 
-                  content = re.sub(
-                      r'(id\(["\']com\.android\.application["\']\)\s+version\s+["\'])[^"\']+',
-                      r'\g<1>9.1.1',
+              content = file.read_text()
+
+              patterns = [
+                  r'(id\(["\']com\.android\.application["\']\)\s+version\s+["\'])[^"\']+',
+                  r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+'
+              ]
+
+              for pattern in patterns:
+                  content, count = re.subn(
+                      pattern,
+                      lambda m: m.group(1) + "9.1.1",
                       content
                   )
+                  updated = updated or count > 0
 
-                  content = re.sub(
-                      r'(id\s+["\']com\.android\.application["\']\s+version\s+["\'])[^"\']+',
-                      r'\g<1>9.1.1',
-                      content
-                  )
+              file.write_text(content)
 
-                  file.write_text(content)
-                  print(f"Updated {file}")
+          if not updated:
+              raise SystemExit("Android Gradle Plugin declaration not found")
+
+          print("Android Gradle Plugin updated to 9.1.1")
           PY
 
       # Step 6: Upgrade Gradle Wrapper
       - name: Update Gradle Wrapper
+        shell: bash
         run: |
           sed -i \
             -E 's#gradle-[0-9.]+-(all|bin)\.zip#gradle-9.5.0-\1.zip#g' \
             android/gradle/wrapper/gradle-wrapper.properties
 
       # Step 7: Verify Gradle configuration
-      - name: Verify Gradle Versions
+      - name: Verify Gradle Configuration
         run: |
           cat android/gradle/wrapper/gradle-wrapper.properties
 
@@ -103,11 +112,46 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      # Step 10: Build APK
+      # Step 10: Fix InAppWebView ProGuard compatibility
+      - name: Fix InAppWebView ProGuard
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PLUGIN_DIR="$HOME/.pub-cache/hosted/pub.dev"
+
+          echo "Searching for flutter_inappwebview_android..."
+
+          mapfile -t FILES < <(
+            find "$PLUGIN_DIR" \
+              -path "*/flutter_inappwebview_android-*/android/build.gradle" \
+              -type f
+          )
+
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No InAppWebView Android Gradle file found"
+            exit 1
+          fi
+
+          for file in "${FILES[@]}"; do
+            echo "Checking: $file"
+
+            if grep -q "proguard-android.txt" "$file"; then
+              sed -i \
+                's/proguard-android\.txt/proguard-android-optimize.txt/g' \
+                "$file"
+
+              echo "ProGuard configuration patched"
+            else
+              echo "No legacy ProGuard configuration found"
+            fi
+          done
+
+      # Step 11: Build Android APK
       - name: Build Debug APK
         run: flutter build apk --debug
 
-      # Step 11: Upload APK
+      # Step 12: Upload APK
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
