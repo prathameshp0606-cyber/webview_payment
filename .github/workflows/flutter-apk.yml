@@ -16,11 +16,12 @@ permissions:
 
 jobs:
   build:
-     name: Build Flutter Android APK
-     runs-on: ubuntu-latest
+    name: Build Flutter Android APK
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 30
 
     steps:
-
       # Step 1: Checkout repository
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -32,30 +33,31 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Step 3: Setup Flutter SDK
+      # Step 3: Setup Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # Step 4: Verify Flutter and Dart
+      # Step 4: Verify Flutter and Dart versions
       - name: Verify Flutter and Dart
         run: |
           flutter --version
           dart --version
 
-      # Step 5: Install dependencies
-      - name: Install Dependencies
-        run: flutter pub get
-
-      # Step 6: Verify Android environment
+      # Step 5: Check Android environment
       - name: Flutter Doctor
         run: flutter doctor -v
 
-      # Step 7: Build Android APK
+      # Step 6: Install dependencies
+      - name: Install Dependencies
+        run: flutter pub get
+
+      # Step 7: Build APK
       - name: Build Debug APK
-        run: flutter build apk --debug --android-skip-build-dependency-validation
+        run: |
+          flutter build apk --debug --android-skip-build-dependency-validation
 
       # Step 8: Upload APK
       - name: Upload APK
